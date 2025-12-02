@@ -1,0 +1,791 @@
+%% Preamble
+clearvars;
+close all;
+
+% Set initial directroy
+inFold = 'E:\\My UCSB\\Streichan Lab\\Images';
+dataFolder = uigetdir(inFold, "Select Data folder"); %Ask user for input folder
+
+set(groot, 'DefaultFigureVisible', 'on');
+
+% Get a list of all the data.mat files in the directory
+dataFiles = dir(fullfile(dataFolder, '*.mat'));
+% Extract the folder name without the path
+[path, folderName, ~] = fileparts(dataFolder);
+path = strcat(path,'\',folderName);
+% Load the first .mat file for number of timePoints and bin size
+data = load(fullfile(dataFolder, dataFiles(1).name));
+% Initialize variables
+averaged_intensity_values = cell(1, length(dataFiles)); % Cell array to store average intensity values for each file
+all_normalized_intensity_values = cell(1, length(dataFiles)); % Initialize container for normalized intensity values
+
+% Set the minimum peak prominence threshold
+min_peak_prominence_threshold = 0.1; % Adjust as needed    
+%% 
+
+% Loop through all data files
+for i = 1:length(dataFiles)
+    % Load the data from the file
+    data = load(fullfile(dataFolder, dataFiles(i).name));
+
+    % Check if the variables exist in the loaded data
+    if ~isfield(data, 'pixelsPerMicrometer') || ~isfield(data, 'time') ...
+            || ~isfield(data, 'intensity_dataCell') || ~isfield(data, 'regionStatsCell')...
+            || ~isfield(data, 'maxChangeValue') || ~isfield(data, 'numClusters')
+        error('One or more expected variables not found in file %s', dataFiles(i).name);
+    end
+
+    % Extract intensity data from the loaded data
+    intensity_values = cell2mat(data.intensity_dataCell);
+    intensity_values = [intensity_values.HeatmapIntensityData];
+    % intensity_values = [intensity_values.TiffIntensityData];
+
+
+
+    % Check for NaN values in intensity data and exclude them
+    valid_intensity_values = intensity_values(~any(isnan(intensity_values), 2), :);
+
+    % Initialize arrays to store peak locations, baseline intensity, and normalized intensity for each row
+    num_rows = size(valid_intensity_values, 1);
+    % Preallocate memory for arrays
+    peak_locs_cell = cell(num_rows, 1);
+    peak_time_cell = cell(num_rows, 1);
+    peak_widths_cell = cell(num_rows, 1);
+    peak_widths_75_cell = cell(num_rows, 1);
+    peak_widths_25_cell = cell(num_rows, 1);
+    baseline_intensity = zeros(num_rows, 1);
+    normalized_intensity_values = cell(num_rows, 1);
+    % Initialize variables to store peak-to-peak time, frequency, peak amplitude, time to peak, and decay time constant
+    peak_to_peak_time = zeros(num_rows, 1);
+    frequency = zeros(num_rows, 1);
+    peak_amplitude = zeros(num_rows, 1);
+    time_to_peak = zeros(num_rows, 1);
+ 
+
+% Loop through each row in valid intensity values
+for j = 1:num_rows   
+    
+    % Calculate baseline intensity for the current row
+    [~, minima_locs] = findpeaks(-valid_intensity_values(j,:), 'MinPeakDistance', 10); % Adjust MinPeakDistance as needed
+    minima_vals = valid_intensity_values(j, minima_locs);
+    baseline_intensity(j) = mean(minima_vals);
+
+    % Normalize intensity data based on baseline intensity for the current row
+    normalized_intensity_values{j} = valid_intensity_values(j,:) ./ baseline_intensity(j);
+    
+    % Find significant peaks in the current calcium transient
+    [pks,locs,w,prom] = findpeaks(normalized_intensity_values{j}, data.time, 'MinPeakProminence', min_peak_prominence_threshold);
+    [~,peak_locs] = findpeaks(normalized_intensity_values{j},'MinPeakProminence', min_peak_prominence_threshold);
+    
+    % Filter out peaks with low prominence
+    significant_peaks_mask = prom >= min_peak_prominence_threshold;
+    pks = pks(significant_peaks_mask);
+    peak_time = locs(significant_peaks_mask);
+    w = w(significant_peaks_mask);
+    peak_amplitude = prom(significant_peaks_mask);
+
+    
+    % Store peak locations
+    peak_time_cell{j} = peak_time;
+    peak_locs_cell{j} = peak_locs;
+
+ % Calculate widths at different peak heights (e.g., 75% and 25%)
+    [~, heights] = findpeaks(normalized_intensity_values{j}, data.time, 'WidthReference', 'halfheight');
+    heights = heights(significant_peaks_mask);
+    if ~isempty(w)
+        peak_width_75 = w(heights >= 0.75 * max(heights));
+        peak_width_25 = w(heights >= 0.25 * max(heights));
+    else
+        peak_width_75 = [];
+        peak_width_25 = [];
+    end
+    % Store peak widths at different heights
+    peak_widths_cell{j} = w;
+    peak_widths_75_cell{j} = peak_width_75;
+    peak_widths_25_cell{j} = peak_width_25;
+
+    % Calculate peak-to-peak time if there are at least two peaks
+    if numel(peak_locs) >= 2
+        peak_to_peak_time(j) = diff(peak_time(1:2));
+    end
+
+    % Calculate frequency of peaks
+    frequency(j) = numel(peak_locs) / (data.time(end) - data.time(1));
+    
+       
+ 
+end
+
+
+    % Average intensity data across all rows (1st dimension)
+    average_intensity_value = mean(cell2mat(normalized_intensity_values), 1);
+
+    % Store normalized intensity values and averaged intensity values for all data files
+    all_normalized_intensity_values{i} = normalized_intensity_values;
+    averaged_intensity_values{i} = average_intensity_value;
+    
+    % Store peak locations, peak-to-peak time, frequency, peak amplitude, time to peak, and decay time constant for each region
+    all_peak_locs{i} = peak_locs_cell;
+    all_peak_to_peak_time{i} = peak_to_peak_time;
+    all_frequency{i} = frequency;
+    all_peak_amplitude{i} = peak_amplitude;
+    all_time_to_peak{i} = peak_time_cell;  
+    % Store peak locations and widths for each region
+    all_peak_widths{i} = peak_widths_cell;
+    all_peak_widths_75{i} = peak_widths_75_cell;
+    all_peak_widths_25{i} = peak_widths_25_cell;
+
+end
+
+% Concatenate normalized intensity values from all files
+all_normalized_intensity_values_concatenated = concatenate_cell_arrays(all_normalized_intensity_values);
+
+% Concatenate averaged normalized intensity values from all files
+max_inner_length = max(cellfun(@(x) size(x, 2), averaged_intensity_values));
+all_avg_normalized_intensity_values_concatenated = NaN(length(dataFiles), max_inner_length);
+
+for k=1:length(dataFiles)
+
+    array_length = cellfun(@(x) size(x, 2), averaged_intensity_values);
+    currentValue = cell2mat(averaged_intensity_values(k));
+    if array_length < max_inner_length
+        all_avg_normalized_intensity_values_concatenated(k,1:array_length) = currentValue(1);
+        % Concatenate normalized intensity values from all files
+    else
+        all_avg_normalized_intensity_values_concatenated(k,:) = currentValue(1:max_inner_length);
+    end
+end
+
+%% 
+% Create a color map
+cmap = cool(length(all_frequency));
+
+% Frequency plot
+mean_freq_values = cellfun(@mean, all_frequency);
+figure;
+
+% Subplot 1: Frequency
+subplot(4,2,1)
+sgtitle('Peak Analysis per Region across Cardiac Organoids (COs)');
+scatter(1:length(all_frequency), mean_freq_values, 'r', 'filled');
+hold on;
+for i = 1:length(all_frequency)
+    scatter(i * ones(size(all_frequency{i})), all_frequency{i}, 'MarkerEdgeColor', cmap(i, :));
+    mean_frequency = mean(all_frequency{i});
+    plot([i-0.1, i+0.1], [mean_frequency, mean_frequency], 'r-', 'LineWidth', 1.5);
+end
+mean_frequency_all = mean(mean_freq_values, 'omitnan');
+std_frequency_all = std(mean_freq_values, 'omitnan');
+plot([0.5, length(all_frequency)+0.5], [mean_frequency_all, mean_frequency_all], 'r--', 'LineWidth', 1);
+hold off;
+xticks(1:length(all_frequency));
+xticklabels(arrayfun(@(x) sprintf('CO %d', x), 1:length(all_frequency), 'UniformOutput', false));
+ylabel('Frequency [Hz]');
+xlim([0.5, length(all_frequency)+0.5]);
+
+% Subplot 2: Peak-to-Peak Time
+mean_ptp_values = cellfun(@mean, all_peak_to_peak_time);
+subplot(4,2,2)
+scatter(1:length(all_peak_to_peak_time), mean_ptp_values, 'r', 'filled');
+hold on;
+for i = 1:length(all_peak_to_peak_time)
+    scatter(i * ones(size(all_peak_to_peak_time{i})), all_peak_to_peak_time{i}, 'MarkerEdgeColor', cmap(i, :));
+    mean_ptp = mean(all_peak_to_peak_time{i});
+    plot([i-0.1, i+0.1], [mean_ptp, mean_ptp], 'r-', 'LineWidth', 1.5);
+end
+mean_ptp_all = mean(mean_ptp_values, 'omitnan');
+std_ptp_all = std(mean_ptp_values, 'omitnan');
+plot([0.5, length(all_peak_to_peak_time)+0.5], [mean_ptp_all, mean_ptp_all], 'r--', 'LineWidth', 1);
+hold off;
+xticks(1:length(all_peak_to_peak_time));
+xticklabels(arrayfun(@(x) sprintf('CO %d', x), 1:length(all_peak_to_peak_time), 'UniformOutput', false));
+ylabel('Peak-to-Peak Time [s]');
+xlim([0.5, length(all_peak_to_peak_time)+0.5]);
+
+% Subplot 3: Peak Amplitude
+mean_pa_values = cellfun(@mean, all_peak_amplitude);
+subplot(4,2,3)
+scatter(1:length(all_peak_amplitude), mean_pa_values, 'r', 'filled');
+hold on;
+for i = 1:length(all_peak_amplitude)
+    scatter(i * ones(size(all_peak_amplitude{i})), all_peak_amplitude{i}, 'MarkerEdgeColor', cmap(i, :));
+    mean_pa = mean(all_peak_amplitude{i});
+    plot([i-0.1, i+0.1], [mean_pa, mean_pa], 'r-', 'LineWidth', 1.5);
+end
+mean_pa_all = mean(mean_pa_values, 'omitnan');
+std_pa_all = std(mean_pa_values, 'omitnan');
+plot([0.5, length(all_peak_amplitude)+0.5], [mean_pa_all, mean_pa_all], 'r--', 'LineWidth', 1);
+hold off;
+xticks(1:length(all_peak_amplitude));
+xticklabels(arrayfun(@(x) sprintf('CO %d', x), 1:length(all_peak_amplitude), 'UniformOutput', false));
+ylabel('Peak Amplitude [a.u.]');
+xlim([0.5, length(all_peak_amplitude)+0.5]);
+
+
+% Subplot 4: Peak Time
+mean_pt_values = cell(1, length(all_time_to_peak));
+for i = 1:length(all_time_to_peak)
+    non_empty_elements = all_time_to_peak{i}(~cellfun(@isempty, all_time_to_peak{i}));
+    mean_pt_values{i} = cellfun(@mean, non_empty_elements);
+end
+subplot(4,2,4)
+hold on;
+for i = 1:length(all_time_to_peak)
+    non_empty_elements = all_time_to_peak{i}(~cellfun(@isempty, all_time_to_peak{i}));
+    for j = 1:length(non_empty_elements)
+        scatter(i, non_empty_elements{j}, 'MarkerEdgeColor', cmap(i, :));
+    end
+    scatter(i, mean_pt_values{i}, 'r', 'filled');
+end
+hold off;
+xticks(1:length(all_time_to_peak));
+xticklabels(arrayfun(@(x) sprintf('CO %d', x), 1:length(all_time_to_peak), 'UniformOutput', false));
+ylabel('Time to Peak [s]');
+title('Time to Peak Across Regions');
+xlim([0.5, length(all_time_to_peak)+0.5]);
+
+% Subplot 5: Peak Width @ 50%
+mean_pw_values = cell(1, length(all_peak_widths));
+for i = 1:length(all_peak_widths)
+    non_empty_elements = all_peak_widths{i}(~cellfun(@isempty, all_peak_widths{i}));
+    if ~isempty(non_empty_elements)
+        mean_pw_values{i} = mean(cellfun(@mean, non_empty_elements));
+    else
+        mean_pw_values{i} = NaN;  % Handle empty cells
+    end
+end
+
+% Convert the cell array to a numeric array
+mean_pw_values = cell2mat(mean_pw_values);
+
+% Plot the data
+subplot(4,2,5)
+hold on;
+for i = 1:length(all_peak_widths)
+    non_empty_elements = all_peak_widths{i}(~cellfun(@isempty, all_peak_widths{i}));
+    for j = 1:length(non_empty_elements)
+        scatter(i, non_empty_elements{j}, 'MarkerEdgeColor', cmap(i, :));
+    end
+end
+scatter(1:length(all_peak_widths), mean_pw_values, 'r', 'filled');
+mean_pw_all = mean(mean_pw_values, 'omitnan');
+std_pw_all = std(mean_pw_values, 'omitnan');
+plot([0.5, length(all_peak_widths)+0.5], [mean_pw_all, mean_pw_all], 'r--', 'LineWidth', 1);
+hold off;
+
+% Add labels and title
+xticks(1:length(all_peak_widths));
+xticklabels(arrayfun(@(x) sprintf('CO %d', x), 1:length(all_peak_widths), 'UniformOutput', false));
+ylabel('Peak Width @ 50% [s]');
+title('Peak Width @ 50% Across Regions');
+xlim([0.5, length(all_peak_widths)+0.5]);
+
+
+% Subplot 6: Peak Width @ 75%
+mean_pw_values_75 = cell(1, length(all_peak_widths_75));
+for i = 1:length(all_peak_widths_75)
+    non_empty_elements = all_peak_widths_75{i}(~cellfun(@isempty, all_peak_widths_75{i}));
+    if ~isempty(non_empty_elements)
+        mean_pw_values_75{i} = mean(cellfun(@mean, non_empty_elements));
+    else
+        mean_pw_values_75{i} = NaN;  % Handle empty cells
+    end
+end
+
+% Convert the cell array to a numeric array
+mean_pw_values_75 = cell2mat(mean_pw_values_75);
+
+% Plot the data
+subplot(4,2,6)
+hold on;
+for i = 1:length(all_peak_widths_75)
+    non_empty_elements = all_peak_widths_75{i}(~cellfun(@isempty, all_peak_widths_75{i}));
+    for j = 1:length(non_empty_elements)
+        scatter(i, non_empty_elements{j}, 'MarkerEdgeColor', cmap(i, :));
+    end
+end
+scatter(1:length(all_peak_widths_75), mean_pw_values_75, 'r', 'filled');
+mean_pw_75_all = mean(mean_pw_values_75, 'omitnan');
+std_pw_75_all = std(mean_pw_values_75, 'omitnan');
+plot([0.5, length(all_peak_widths_75)+0.5], [mean_pw_75_all, mean_pw_75_all], 'r--', 'LineWidth', 1);
+hold off;
+
+% Add labels and title
+xticks(1:length(all_peak_widths_75));
+xticklabels(arrayfun(@(x) sprintf('CO %d', x), 1:length(all_peak_widths_75), 'UniformOutput', false));
+ylabel('Peak Width @ 75% [s]');
+title('Peak Width @ 75% Across Regions');
+xlim([0.5, length(all_peak_widths_75)+0.5]);
+
+
+% Subplot 7: Peak Width @ 25%
+mean_pw_values_25 = cell(1, length(all_peak_widths_25));
+for i = 1:length(all_peak_widths_25)
+    non_empty_elements = all_peak_widths_25{i}(~cellfun(@isempty, all_peak_widths_25{i}));
+    if ~isempty(non_empty_elements)
+        mean_pw_values_25{i} = mean(cellfun(@mean, non_empty_elements));
+    else
+        mean_pw_values_25{i} = NaN;  % Handle empty cells
+    end
+end
+
+% Convert the cell array to a numeric array
+mean_pw_values_25 = cell2mat(mean_pw_values_25);
+
+% Plot the data
+subplot(4,2,7)
+hold on;
+for i = 1:length(all_peak_widths_25)
+    non_empty_elements = all_peak_widths_25{i}(~cellfun(@isempty, all_peak_widths_25{i}));
+    for j = 1:length(non_empty_elements)
+        scatter(i, non_empty_elements{j}, 'MarkerEdgeColor', cmap(i, :));
+    end
+end
+scatter(1:length(all_peak_widths_25), mean_pw_values_25, 'r', 'filled');
+mean_pw_25_all = mean(mean_pw_values_25, 'omitnan');
+std_pw_25_all = std(mean_pw_values_25, 'omitnan');
+plot([0.5, length(all_peak_widths_25)+0.5], [mean_pw_25_all, mean_pw_25_all], 'r--', 'LineWidth', 1);
+hold off;
+
+% Add labels and title
+xticks(1:length(all_peak_widths_25));
+xticklabels(arrayfun(@(x) sprintf('CO %d', x), 1:length(all_peak_widths_25), 'UniformOutput', false));
+ylabel('Peak Width @ 25% [s]');
+title('Peak Width @ 25% Across Regions');
+xlim([0.5, length(all_peak_widths_25)+0.5]);
+
+
+% Subplot 8: Summary Bar Plot with Error Bars
+subplot(4,2,8)
+all_mean = [mean_frequency_all ,mean_ptp_all ,mean_pa_all ,mean_pw_all ,mean_pw_75_all ,mean_pw_25_all];
+all_std = [std_frequency_all, std_ptp_all, std_pa_all, std_pw_all, std_pw_75_all, std_pw_25_all];
+b = bar(all_mean);
+b.FaceColor = 'flat';
+b.CData = [0.5 0.5 0.5; 0.6 0.6 0.6; 0.7 0.7 0.7; 0.8 0.8 0.8; 0.9 0.9 0.9; 1 1 1];
+hold on;
+e = errorbar(1:length(all_mean), all_mean, all_std, '.');
+e.Color = 'k';
+hold off;
+x_names = {'Mean Frequency', 'Mean Peak-Peak Time', 'Mean Peak Amp.', 'Mean Peak Width', 'Mean PW 75', 'Mean PW 25'};
+set(gca, 'XTick', 1:length(all_mean), 'XTickLabel', x_names);
+ylabel('Mean Value');
+title('Summary of Mean Metrics Across Cardiac Organoids');
+
+
+
+
+%% 
+% Get time data (assuming it's the same for all organoids)
+time = data.time; 
+
+% Plot individual intensity data per CO with peaks labeled in subplots
+figure;
+sgtitle('Normalized intensity data across Cardiac Organoids (COs)');
+for i = 1:length(dataFiles)
+    subplot(length(dataFiles), 1, i);
+    
+    % Get intensity data for the current CO
+    intensity_data = cell2mat(all_normalized_intensity_values{i});
+    num_rows = size(intensity_data, 1);
+    
+    % Use 'cool' colormap to assign colors based on the row index
+    color_map = cool(num_rows);
+        
+    % Plot each row of intensity data with a different color
+    for row = 1:num_rows
+        color = color_map(row, :);
+        
+        % Trim intensity data to match the length of the time data
+        if length(intensity_data) >= length(time)
+        intensity_data_trimmed = intensity_data(row, 1:length(time));
+        plot(time, intensity_data_trimmed, 'Color', color, 'LineWidth', 1.5);
+        hold on;
+        else 
+        intensity_data_trimmed = intensity_data(row,:);
+        time_trimmed = time(1,1:length(intensity_data_trimmed));
+        plot(time_trimmed, intensity_data_trimmed, 'Color', color, 'LineWidth', 1.5);
+        hold on;
+        end
+       
+        
+        % Get current peak 
+        peak_locs = all_peak_locs{i}{row};
+
+        % Ensure that peak_locs does not exceed the length of time
+        peak_locs = peak_locs(peak_locs <= length(time));
+        % Label peaks
+        plot(time(peak_locs), intensity_data_trimmed(peak_locs), 'v', 'MarkerSize', 3, 'LineWidth', 2,'Color',color);
+        text(time(peak_locs), intensity_data_trimmed(peak_locs), num2str((1:length(peak_locs))'), 'VerticalAlignment', 'bottom', 'HorizontalAlignment', 'right');
+    end
+     % Add labels and title
+     if i == length(dataFiles)
+    xlabel('Time [s]');
+     end
+    ylabel('[a.u.]');
+    title([' CO ' num2str(i)]);
+    grid on;
+    % Limit the extent of the x-axis to the last entry
+    xlim([time(1) time(end)]);
+    
+    hold off;
+  
+end
+
+
+%% 
+
+% Plot average intensity values for each data file
+figure;
+for i = 1:length(dataFiles)
+    % Plot normalized intensity values over time for the current data file
+    plot(data.time(1:400), averaged_intensity_values{i}(1:400), 'LineWidth', 1.5, ...
+        'DisplayName', ['File: ' dataFiles(i).name]);
+    
+    hold on;
+end
+
+% Add labels and title to the plot
+xlabel('Time [s]');
+ylabel('Normalized Intensity');
+title('Normalized Calcium Intensity Over Time for All Data Files');
+grid on;
+
+% Add a legend to differentiate between regions
+legend(cellstr(num2str((1:length(dataFiles))', 'CO %d'))); % Generate legend entries for all regions
+
+
+% Hold off to prevent further additions to the plot
+hold off;
+
+%% 
+% % Plot 3D plot for all averaged data files
+% figure;
+% 
+% % Create a vector for the region dimension
+% region = 1:size(all_avg_normalized_intensity_values_concatenated, 1);
+% % Create a grid for time and region dimensions
+% [X, Y] = meshgrid(data.time, region);
+% surf(X, Y, all_avg_normalized_intensity_values_concatenated, 'EdgeColor', 'none', 'DisplayName', ['File: ' dataFiles(i).name]);
+% 
+% hold on;
+% 
+% 
+% % Add labels and title to the plot
+% xlabel('Time [s]');
+% ylabel('Region');
+% zlabel('Intensity [a.u]');
+% title('Calcium Intensity Over Time for All Data Files as 3D surface');
+% view(3); % Set view to 3D
+% 
+% % Hold off to prevent further additions to the plot
+% hold off;
+
+
+%% Plot 3D plot for all data files
+
+% Create a grid for time and region dimensions
+[time_grid, region_grid] = meshgrid(time, 1:size(all_normalized_intensity_values_concatenated, 1));
+
+% Define colors for each data file
+colors = cool(length(dataFiles));
+
+% Plot 3D plot for all data files
+figure;
+% Plot intensity values over time for all data files
+for i = 1:length(dataFiles)
+      
+    % Plot intensity values for the current data file
+    plot3(time_grid(i,:), region_grid(i,:), all_normalized_intensity_values_concatenated(i,1:length(time_grid)), '.-', ...
+        'Color', colors(i,:), 'MarkerSize', 10, ...
+        'DisplayName', strrep(dataFiles(i).name, '_', '\_'));
+    
+    hold on;
+end
+
+% Add labels and title to the plot
+xlabel('Time [s]');
+ylabel('Region');
+zlabel('Intensity [a.u]');
+title('Normalized Calcium Intensity Over Time for All Data Files');
+
+% Set the view to 3D
+view(3);
+
+% Add a legend to differentiate between regions
+legend(cellstr(num2str((1:size(all_avg_normalized_intensity_values_concatenated, 1))', 'CO %d'))); % Generate legend entries for all regions
+
+% Grid on
+grid on;
+
+%% FFT Analysis part 1
+% % Compute the FFT of the averaged normalized intensity values 
+% fft_intensity_values = fft(all_avg_normalized_intensity_values_concatenated, [], 2);
+% 
+% % Initialize an array to store significant frequencies
+% all_significant_freq = [];
+% 
+% % Compute the frequency axis
+% Fs = 1 / mean(diff(data.time)); % Sampling frequency (Hz)
+% L = size(all_avg_normalized_intensity_values_concatenated, 2); % Length of signal
+% f = Fs*(0:(L/2))/L; % Frequency axis
+% 
+% figure;
+% subplot(2,1,1);
+% for region = 1:size(all_avg_normalized_intensity_values_concatenated, 1)
+%     % Compute single-sided amplitude spectrum
+%     P1 = abs(fft_intensity_values(region, 1:L/2+1));
+%     P1(2:end-1) = 2*P1(2:end-1);
+% 
+%     % Determine background noise level
+%     noise_level = mean(P1(10:end)); % Excluding DC component and low-frequency noise
+% 
+%     % Identify significant frequency components above noise level
+%     significant_freq_indices = find(P1(2:end) > noise_level) + 1; % Exclude the first element (DC component) and adjust indices due to 2:end
+% 
+%     % Concatenate significant frequency indices
+%     all_significant_freq = [all_significant_freq, f(significant_freq_indices)];
+% 
+%     % Plot the FFT results for the current region with significant frequency components above noise level
+%     plot(f(significant_freq_indices), P1(significant_freq_indices), 'LineWidth', 1.5, ...
+%         'DisplayName', sprintf('CO %d - Significant Frequency Components', region));
+%     hold on;
+% end
+% 
+% % Plot the mean of significant frequencies
+% mean_freq = mean(all_significant_freq);
+% plot([mean_freq mean_freq], ylim, '--r', 'LineWidth', 2, 'DisplayName', 'Mean Frequency');
+% 
+% % Add labels and title to the plot
+% xlabel('Frequency [Hz]');
+% ylabel('Amplitude');
+% title('FFT of Normalized Calcium Intensity for All Cardiac Organoids (CO)');
+% 
+% % Add a legend to differentiate between regions
+% legend([cellstr(num2str((1:size(all_avg_normalized_intensity_values_concatenated, 1))', 'CO %d')); 'Mean']); % Generate legend entries for all regions
+% 
+% % Hold off to prevent further additions to the plot
+% hold off;
+% 
+% % Plot histogram of significant frequencies
+% subplot(2,1,2);
+% histogram(all_significant_freq, 20); % Adjust the number of bins as needed
+% xlabel('Frequency [Hz]');
+% ylabel('Frequency Count');
+% title('Distribution of Main Frequencies');
+%% FFT Analysis part 2
+% % Initialize an array to store significant frequencies for each data file
+% all_significant_freq_per_file = cell(length(dataFiles), 1);
+% 
+% 
+% % Loop through each data file (cardiac organoid)
+% for file_idx = 1:length(dataFiles)
+%     % Get the normalized intensity values for the current data file
+%     normalized_intensity_values = all_normalized_intensity_values{file_idx};
+% 
+%     % Convert cell array to matrix for FFT computation
+%     normalized_intensity_matrix = cell2mat(normalized_intensity_values);
+% 
+%     % Compute the FFT of the normalized intensity values for each region
+%     fft_intensity_values = fft(normalized_intensity_matrix, [], 2);
+% 
+%     % Initialize an array to store significant frequencies
+%     significant_freq = [];
+% 
+%     % Compute the frequency axis
+%     Fs = 1 / mean(diff(data.time)); % Sampling frequency (Hz)
+%     L = size(normalized_intensity_matrix, 2); % Length of signal
+%     f = Fs * (0:(L/2)) / L; % Frequency axis
+% 
+%     % Loop through each region in the current data file
+%     for region = 1:size(normalized_intensity_matrix, 1)
+%         % Compute single-sided amplitude spectrum
+%         P1 = abs(fft_intensity_values(region, 1:L/2+1));
+%         P1(2:end-1) = 2 * P1(2:end-1);
+% 
+%         % Determine background noise level
+%         noise_level = mean(P1(10:end)); % Excluding DC component and low-frequency noise
+% 
+%         % Identify significant frequency components above noise level
+%         all_significant_freq_indices = find(P1(2:end) > noise_level) + 1; % Exclude the first element (DC component) and adjust indices due to 2:end
+% 
+%         % Concatenate significant frequency indices
+%         significant_freq = [significant_freq, f(all_significant_freq_indices)];
+%     end
+% 
+%     % Store significant frequencies for the current data file
+%     all_significant_freq_per_file{file_idx} = significant_freq;
+% end
+% 
+% % Find the maximum number of significant frequencies among all cardiac organoids
+% max_freq_count = max(cellfun(@numel, all_significant_freq_per_file));
+% 
+% % Pad the cell arrays with zeros to make them all have the same size
+% for file_idx = 1:length(dataFiles)
+%     current_freq_count = numel(all_significant_freq_per_file{file_idx});
+%     if current_freq_count < max_freq_count
+%         % Pad with zeros to match the maximum frequency count
+%         all_significant_freq_per_file{file_idx} = [all_significant_freq_per_file{file_idx}, zeros(1, max_freq_count - current_freq_count)];
+%     end
+% end
+% 
+% % Concatenate the padded cell arrays into a matrix
+% all_significant_freq_concatenated = cell2mat(all_significant_freq_per_file);
+% 
+% % Compute mean and standard deviation of significant frequencies for each cardiac organoid
+% mean_all_significant_freq_per_file = cellfun(@mean, all_significant_freq_per_file);
+% std_all_significant_freq_per_file = cellfun(@std, all_significant_freq_per_file);
+% 
+% % Plot mean and standard deviation of main frequencies per organoid
+% figure;
+% subplot(3,1,1);
+% boxplot(all_significant_freq_concatenated', 'Labels', cellstr(num2str((1:length(dataFiles))', 'CO %d')));
+% % hold on;
+% % plot(mean_all_significant_freq_per_file, 'ro', 'MarkerSize', 8, 'LineWidth', 2, 'DisplayName', 'Mean Frequency');
+% % errorbar(1:length(dataFiles), mean_all_significant_freq_per_file, std_all_significant_freq_per_file, 'k', 'LineStyle', 'none', 'LineWidth', 2, 'DisplayName', 'Standard Deviation');
+% % hold off;
+% 
+% % Add labels and title
+% xlabel('Cardiac Organoid (CO)');
+% ylabel('Frequency [Hz]');
+% title('Main Frequencies Across Cardiac Organoids (COs)');
+% % legend('show');
+% 
+% % Plot FFT and histogram for all cardiac organoids
+% subplot(3,1,2);
+% for file_idx = 1:length(dataFiles)
+%     % Plot the FFT results for the current data file
+%     histogram(all_significant_freq_per_file{file_idx}, 20, 'FaceAlpha', 0.5, 'DisplayName', sprintf('CO %d', file_idx));
+%     hold on;
+% end
+% 
+% % Add labels and title to the plot
+% xlabel('Frequency [Hz]');
+% ylabel('Frequency Count');
+% title('Distribution of Main Frequencies Across Cardiac Organoids (COs)');
+% legend('show');
+% hold off;
+% 
+% subplot(3,1,3);
+% % Plot histogram of significant frequencies for all cardiac organoids
+% histogram(all_significant_freq_concatenated, 20);
+% xlabel('Frequency [Hz]');
+% ylabel('Frequency Count');
+% title('Distribution of Main Frequencies (All COs)');
+% 
+% 
+% 
+% %% 
+% % Fit a right-sided Gaussian distribution to the frequencies
+% freq_data = all_significant_freq_concatenated;
+% pd = fitdist(freq_data(freq_data > 0), 'Normal');
+% 
+% % Define a threshold based on the standard deviation of the Gaussian distribution
+% sigma_threshold = pd.sigma / 2;
+% 
+% % Extract main frequency components excluding those close to 0
+% main_freq_per_organoid = cellfun(@(freq) freq(abs(freq) > sigma_threshold), all_significant_freq_per_file, 'UniformOutput', false);
+% 
+% % Compute mean and standard deviation of main frequencies for each cardiac organoid
+% mean_main_freq_per_organoid = cellfun(@mean, main_freq_per_organoid);
+% std_freq_per_organoid = cellfun(@std, main_freq_per_organoid);
+% 
+% % Determine the maximum length of frequency vectors
+% max_length = max(cellfun(@length, main_freq_per_organoid));
+% 
+% % Pad shorter frequency vectors with NaN values
+% main_freq_per_organoid_padded = cellfun(@(x) [x, nan(1, max_length - length(x))], main_freq_per_organoid, 'UniformOutput', false);
+% 
+% % Convert to matrix and plot
+% main_freq_matrix = cell2mat(main_freq_per_organoid_padded);
+% 
+% 
+% % Plot mean and standard deviation of main frequencies per organoid
+% figure;
+% subplot(3,1,1);
+% boxplot(main_freq_matrix', 'Labels', cellstr(num2str((1:length(dataFiles))', 'CO %d')));
+% hold on;
+% % plot(mean_all_significant_freq_per_file, 'ro', 'MarkerSize', 8, 'LineWidth', 2, 'DisplayName', 'Mean Frequency');
+% % errorbar(1:length(dataFiles), mean_all_significant_freq_per_file, std_all_significant_freq_per_file, 'k', 'LineStyle', 'none', 'LineWidth', 2, 'DisplayName', 'Standard Deviation');
+% % Add labels and title
+% xlabel('Cardiac Organoid (CO)');
+% ylabel('Frequency [Hz]');
+% title('Distribution of Main Frequencies Across Cardiac Organoids (COs)');
+% hold off;
+% 
+% 
+% % Plot FFT and histogram for all cardiac organoids
+% subplot(3,1,2);
+% for file_idx = 1:length(dataFiles)
+%     % Plot the FFT results for the current data file
+%     histogram(main_freq_per_organoid_padded{file_idx}, 20,'FaceColor', cmap(file_idx,:), 'FaceAlpha', 0.5, 'DisplayName', sprintf('CO %d', file_idx));
+%     hold on;
+% end
+% mean_main_freq = mean(mean_main_freq_per_organoid);
+% plot([mean_main_freq mean_main_freq], ylim, '--r', 'LineWidth', 2, 'DisplayName', 'Mean Frequency');
+% 
+% % Add labels and title to the plot
+% xlabel('Frequency [Hz]');
+% ylabel('Frequency Count');
+% % title('Distribution of Main Frequencies Across Cardiac Organoids (COs)');
+% legend('show');
+% hold off;
+% 
+% subplot(3,1,3);
+% % Plot histogram of significant frequencies for all cardiac organoids
+% histogram(main_freq_matrix, 20);
+% hold on
+% plot([mean_main_freq mean_main_freq], ylim, '--r', 'LineWidth', 2, 'DisplayName', 'Mean Frequency');
+% xlabel('Frequency [Hz]');
+% ylabel('Frequency Count');
+% title('Distribution of Main Frequencies (All COs)');
+% hold off
+% 
+
+    
+    %% Save Data
+    figHandles = findall(0,'Type','figure'); 
+    
+    for i=1:numel(figHandles)
+    fileName = strcat(path,'\',folderName,"Fig"+i,".jpg");
+    exportgraphics(figHandles(i),fileName);
+    end
+
+
+
+
+%% Custome Functions
+function concatenated_data = concatenate_cell_arrays(cell_array)
+    % Check the size of the input cell array
+    if size(cell_array, 1) ~= 1
+        % If it's not a row vector, transpose it
+        cell_array = cell_array';
+    end
+    % Determine the maximum length among inner arrays
+        max_inner_length = max(cellfun(@(x) size(x{1}, 2), cell_array));
+        total_elements = 0;
+
+    % Determine the total number of elements across all inner arrays
+    for k = 1:length(cell_array)
+    num_elements = size(cell_array{k}, 1);
+    total_elements = total_elements+num_elements;
+    end
+    % Preallocate matrix for concatenated data
+    concatenated_data = NaN(total_elements, max_inner_length);
+    
+      % Loop through each inner cell array
+    for i = 1:length(cell_array)
+        current_inner_cell_array = cell_array{i}; % Retrieve the current inner cell array
+        current_length = size(current_inner_cell_array{1}, 2); % Length of current inner array
+        
+        % Check the size of the content of the inner cell array
+        if current_length < max_inner_length
+            % If the length is shorter, pad with NaN values to match the length of the longest array
+            concatenated_data(i, 1:current_length) = current_inner_cell_array{1};
+        else
+            % If the length matches or exceeds the maximum, assign to the concatenated_data directly
+            concatenated_data(i, :) = current_inner_cell_array{1};
+        end
+    end
+end
+
+
